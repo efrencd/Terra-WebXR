@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.wrangler/
+8k_*.jpg
+qa*.png

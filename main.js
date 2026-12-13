@@ -1,0 +1,106 @@
+import * as T from 'three'
+import {createElement,Globe,Layers,Mouse,Plus,Minus,Locate,Pause,Play,Info,X} from 'lucide'
+import {createEarth,layers,depth} from './model'
+import {setupXR} from './xr'
+const $=s=>document.querySelector(s)
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(36,1,.01,100)
+const renderer=new T.WebGLRenderer({canvas:$('#space'),alpha:true,antialias:true})
+renderer.xr.enabled=true
+renderer.xr.setReferenceSpaceType('local')
+const earth=createEarth()
+scene.add(earth)
+let inside=false,opening=0,zoom=1,index=3,running=!matchMedia('(prefers-reduced-motion)').matches
+const clamp=T.MathUtils.clamp
+function orientation(){earth.rotation.set(.33,inside?-.41:.08,0,'YXZ')}
+function reset(){zoom=1;orientation();layout()}
+function scale(s){zoom=clamp(zoom*s,.58,renderer.xr.isPresenting?1.32:2.6);layout()}
+function rotate(x,y){earth.rotation.y+=x;earth.rotation.x=clamp(earth.rotation.x+y,-1.55,1.55)}
+function choose(i){
+ index=(i+6)%6;earth.select(index)
+ Array.from($('#layers').children).forEach((el,k)=>el.classList.toggle('on',k===index))
+ $('article').innerHTML='<span>'+depth(index)+' de profundidad</span><p>'+layers[index][3]+'</p>'
+}
+function mode(on){
+ if(on!==inside){inside=on;reset()}
+ $('aside').hidden=!on
+ $('#outside').setAttribute('aria-pressed',!on)
+ $('#inside').setAttribute('aria-pressed',on)
+}
+function button(selector,icon,fn){
+ const b=$(selector);b.prepend(createElement(icon));b.onclick=fn
+}
+layers.forEach(([name,,color],i)=>{
+ const b=document.createElement('button')
+ b.innerHTML='<i style="--color:'+color+'"></i>'+name
+ b.onclick=()=>choose(i);$('#layers').append(b)
+})
+button('#outside',Globe,()=>mode(false));button('#inside',Layers,()=>mode(true))
+button('#plus',Plus,()=>scale(1.16));button('#minus',Minus,()=>scale(1/1.16))
+button('#reset',Locate,reset);$('small').prepend(createElement(Mouse))
+function spin(){
+ const b=$('#spin');b.replaceChildren(createElement(running?Pause:Play))
+ b.title=running?'Pausar giro':'Girar';b.setAttribute('aria-label',b.title)
+ b.onclick=()=>{running=!running;spin()}
+}
+spin()
+const dialog=$('dialog')
+function show(html){$('section').innerHTML=html;dialog.showModal()}
+button('#close',X,()=>dialog.close())
+button('#info',Info,()=>show(`<h2>Explora la Tierra</h2>
+<p>Arrastra para girar. Usa la rueda o dos dedos para cambiar el tamaño. En Interior, selecciona una capa para resaltarla. El giro automático se detiene al abrir el corte.</p>
+<p>En Meta Quest, entra en Realidad mixta. Apunta al planeta y mantén el gatillo para girarlo. Pulsa los controles flotantes para explorar el interior.</p>
+<p>Modelo esférico de 6371 km de radio. Las profundidades son aproximadas. El corte usa una corteza continental uniforme de 35 km. Los colores interiores son ilustrativos y la luz y las nubes son simuladas.</p>
+<p>Geología · <a href="https://pubs.usgs.gov/gip/dynamic/inside.html" target="_blank">USGS</a> y <a href="https://www.uh.edu/~geos2j/physical/C1pp.pdf#page=22" target="_blank">Universidad de Houston</a>.</p>
+<p>Mapas adaptados de <a href="https://www.solarsystemscope.com/textures/" target="_blank">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank">CC BY 4.0</a>.</p>`))
+function sky(){
+ const c=$('#sky'),ctx=c.getContext('2d'),w=c.width=innerWidth*2,h=c.height=innerHeight*2
+ let seed=4
+ const rand=()=> (seed=seed*16807%2147483647)/2147483647
+ function glow(x,y,r,color){
+ const g=ctx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,color);g.addColorStop(1,'transparent')
+ ctx.fillStyle=g;ctx.fillRect(x-r,y-r,2*r,2*r)
+ }
+ ctx.globalCompositeOperation='lighter'
+ for(let i=0;i<w*h/405;i++){
+ const x=rand()*w,y=rand()*h,s=rand()**8
+ ctx.fillStyle='rgba(185,210,255,'+(.16+rand()*.65)+')'
+ ctx.beginPath();ctx.arc(x,y,.5+s*1.35,0,7);ctx.fill()
+ if(s>.88)glow(x,y,rand()*10+3,rand()>.82?'#ffbf7399':'#498bff88')
+ }
+ glow(0,h*.056,w*.23,'#ae572f66');glow(0,h*.056,w*.076,'#ff9948bb');glow(0,h*.056,w*.029,'#ffe294')
+}
+function layout(){
+ if(renderer.xr.isPresenting){earth.position.set(0,0,0);earth.scale.setScalar(.32*zoom);return}
+ const w=innerWidth,h=innerHeight,small=w<=850||h<=580,stack=inside&&small&&h>580
+ const size=Math.min(h*(stack?.43:.805),w*(inside&&!stack?.57:w<600?.80:.9))
+ const distance=Math.hypot(1,h/size/Math.tan(Math.PI/10))
+ camera.position.set(0,0,distance);camera.quaternion.identity();camera.aspect=w/h;camera.updateProjectionMatrix()
+ const unit=2*distance*Math.tan(Math.PI/10)/h
+ earth.position.set((inside&&!stack?w*.105:w<600?-w*.04:0)*unit,(stack?h*.194:h*.053)*unit,0)
+ earth.scale.setScalar(Math.min(zoom,distance-.18))
+}
+function resize(){if(!renderer.xr.isPresenting){renderer.setPixelRatio(Math.min(2,devicePixelRatio));renderer.setSize(innerWidth,innerHeight,false);sky();layout()}}
+window.onresize=resize;choose(index);mode(false);orientation();resize()
+const canvas=$('#space'),points=new Map()
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,e)}
+canvas.onlostpointercapture=e=>points.delete(e.pointerId)
+canvas.onpointermove=e=>{
+ const old=points.get(e.pointerId);if(!old)return
+ const other=[...points.values()].find(p=>p!==old)
+ if(other){const dist=p=>Math.max(1,Math.hypot(other.clientX-p.clientX,other.clientY-p.clientY));scale(dist(e)/dist(old))}
+ else rotate((e.clientX-old.clientX)*.006,(e.clientY-old.clientY)*.006)
+ points.set(e.pointerId,e)
+}
+canvas.onwheel=e=>scale(Math.exp(-e.deltaY*.001))
+const xr=setupXR({renderer,scene,earth,rotate,scale,reset,resize,show,toggle:()=>mode(!inside),step:n=>choose(index+n),state:()=>({inside,index})})
+let previous=0
+renderer.setAnimationLoop(time=>{
+ const dt=clamp((time-previous)/1000,0,.05);previous=time
+ opening=clamp(opening+dt*(inside?1.7:-1.7),0,1)
+ earth.open(opening*opening*(3-2*opening))
+ if(renderer.xr.isPresenting)xr()
+ if(!inside&&running&&!points.size&&!renderer.xr.isPresenting&&!dialog.open)earth.rotation.y+=dt*.016
+ renderer.render(scene,camera)
+})
+
+
