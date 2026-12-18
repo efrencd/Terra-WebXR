@@ -1,6 +1,7 @@
 import * as T from 'three'
-import {layers,depth} from './model'
-export function setupXR({renderer,scene,earth,rotate,scale,reset,resize,show,toggle,step,state}){
+import {makeHand,positionMenu} from './hands.js'
+import {layers,depth} from './model.js'
+export function setupXR({renderer,audio,soundButton,scene,earth,rotate,scale,reset,resize,show,toggle,step,state}){
  const xr=renderer.xr,btn=document.querySelector('#xr')
  btn.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 28 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 3H24Q27 3 27 6V14Q27 17 24 17H20C17 17 17 13 14 13S11 17 8 17H4Q1 17 1 14V6Q1 3 4 3Z"/></svg>')
  let mode,session,last=''
@@ -14,64 +15,130 @@ export function setupXR({renderer,scene,earth,rotate,scale,reset,resize,show,tog
  btn.onclick=async()=>{
  if(!mode)return show('<h2>Realidad mixta</h2><p>Abre esta dirección en el navegador de tus Meta Quest y pulsa Realidad mixta. Permite el acceso a la sesión inmersiva cuando el visor lo solicite.</p><p>Este navegador no indica compatibilidad con WebXR inmersivo. Puedes explorar aquí el modelo en 3D.</p>')
  try{
+ audio.unlock()
  session=await navigator.xr.requestSession(mode,{optionalFeatures:['hand-tracking']})
  await xr.setSession(session)
  }catch(e){if(session)await session.end().catch(()=>{});show('<h2>Sesión interrumpida</h2><p>Revisa los permisos de realidad espacial del navegador y vuelve a intentarlo.</p>')}
  }
  const rig=new T.Group();scene.add(rig);rig.visible=false
- const c=document.createElement('canvas');c.width=1440;c.height=264
- const ctx=c.getContext('2d'),map=new T.CanvasTexture(c);map.colorSpace=T.SRGBColorSpace
- const panel=new T.Mesh(new T.PlaneGeometry(1.02,.187),new T.MeshBasicMaterial({map,transparent:true}))
- panel.position.set(0,-.46,0);rig.add(panel)
- const actions=[toggle,()=>step(-1),()=>step(1),()=>scale(.88),()=>scale(1/.88),()=>session.end()]
+ const canvas=document.createElement('canvas')
+ canvas.width=1200;canvas.height=510
+ const ctx=canvas.getContext('2d'),map=new T.CanvasTexture(canvas)
+ map.colorSpace=T.SRGBColorSpace
+ const panel=new T.Mesh(new T.PlaneGeometry(1,510/1200),new T.MeshBasicMaterial({
+   map,transparent:true,depthTest:false,depthWrite:false
+ }))
+ panel.visible=false
+ panel.renderOrder=10
+ scene.add(panel)
+ const actions=[toggle,()=>step(-1),()=>step(1),()=>{audio.toggle();soundButton()},
+   ()=>scale(.88),()=>scale(1/.88),reset,()=>session.end()]
+ let hover=-1
  function draw(){
- const {inside,index}=state(),key=inside+':'+index;if(key===last)return;last=key
- ctx.clearRect(0,0,c.width,c.height)
- ctx.fillStyle='#061225ee';ctx.beginPath();ctx.roundRect(0,0,1440,264,40);ctx.fill()
- ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold 40px Arial';ctx.fillStyle='#8af6e5'
- ctx.fillText(inside?layers[index][0]+'   ·   '+depth(index):'TerraXR   ·   Apunta y arrastra con el gatillo',720,68)
- ;[inside?'Superficie':'Interior','‹ Capa','Capa ›','−','+','Salir'].forEach((label,i)=>{
- ctx.fillStyle=i===0?'#8af6e5':'#253447';ctx.beginPath();ctx.roundRect(i*240+10,134,220,108,38);ctx.fill()
- ctx.fillStyle=i===0?'black':(!inside&&(i===1||i===2))?'#82909e':'white';ctx.fillText(label,i*240+120,188,198)
- })
- map.needsUpdate=true
+   const {inside,index}=state(),key=[inside,index,hover,audio.muted].join(':')
+   if(key===last)return
+   last=key
+   ctx.clearRect(0,0,1200,510)
+   ctx.fillStyle='#061225f5'
+   ctx.beginPath();ctx.roundRect(0,0,1200,510,54);ctx.fill()
+   ctx.textAlign='center';ctx.textBaseline='middle'
+   ctx.font='bold 54px Arial';ctx.fillStyle='#8af6e5'
+   ctx.fillText(inside?layers[index][0]+'  ·  '+depth(index):'TerraXR   ·   Superficie',600,70)
+   const labels=[inside?'Superficie':'Interior','‹ Capa','Capa ›',audio.muted?'Activar':'Silenciar','−','+','Centrar','Salir']
+   labels.forEach((label,i)=>{
+     ctx.fillStyle=i===hover?'white':i===0?'#8af6e5':'#253447'
+     const x=i%4*300,y=130+Math.floor(i/4)*190
+     ctx.beginPath();ctx.roundRect(x+10,y+10,280,166,40);ctx.fill()
+     ctx.font='bold '+([4,5].includes(i)?84:50)+'px Arial'
+     ctx.fillStyle=i===0||i===hover?'#021019':(!inside&&[1,2].includes(i))?'#82909e':'white'
+     ctx.fillText(label,x+150,y+94,245)
+   })
+   map.needsUpdate=true
  }
  const ray=new T.Raycaster(),controllers=[]
+ const sphere=new T.Sphere(rig.position,1),point=new T.Vector3(),movement=new T.Vector3()
+ const inverse=new T.Quaternion()
+ function menuHit(input){
+   if(!panel.visible || input.source?.handedness!=='right')return null
+   return ray.intersectObject(panel,false)[0]
+ }
+ function keyAt(hit){
+   const x=hit.uv.x*1200,y=(1-hit.uv.y)*510-130
+   if(y<0||y>=380||x>=1200)return -1
+   const k=Math.floor(x/300)+4*Math.floor(y/190)
+   return !state().inside&&[1,2].includes(k)?-1:k
+ }
  for(let i=0;i<2;i++){
- const hand=xr.getController(i);scene.add(hand);controllers.push(hand)
- const line=new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(),new T.Vector3(0,0,-1)]),new T.LineBasicMaterial({color:0x83ffef}))
- hand.add(line);line.visible=false
- hand.addEventListener('connected',()=>line.visible=true)
- hand.addEventListener('disconnected',()=>{line.visible=false;hand.drag=null})
- hand.addEventListener('selectstart',()=>{
- ray.setFromXRController(hand)
- const hit=ray.intersectObject(panel)[0]
- if(hit){
- const k=Math.min(5,Math.floor(hit.uv.x*6))
- if(hit.uv.y<.51&&(state().inside||![1,2].includes(k)))actions[k]()
- }else if(ray.ray.intersectsSphere(new T.Sphere(rig.position,earth.scale.x)))hand.drag=ray.ray.at(1.15,new T.Vector3())
- })
- hand.addEventListener('selectend',()=>hand.drag=null)
+   const pointer=xr.getController(i), grip=xr.getControllerGrip(i), hand=xr.getHand(i)
+   const line=new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(),new T.Vector3(0,0,-1)]),
+     new T.LineBasicMaterial({color:0x83ffef}))
+   pointer.add(line)
+   scene.add(pointer,grip,hand)
+   const input={pointer,grip,hand,line,update:makeHand(scene),source:null,drag:null}
+   controllers.push(input)
+   pointer.addEventListener('connected',e=>{input.source=e.data})
+   pointer.addEventListener('disconnected',()=>{
+     input.source=null;input.drag=null;input.update(null)
+   })
+   pointer.addEventListener('selectstart',()=>{
+     if(!input.source||!pointer.visible||input.drag)return
+     pointer.updateMatrixWorld()
+     ray.setFromXRController(pointer)
+     const hit=menuHit(input)
+     if(hit){
+       const k=keyAt(hit)
+       if(k>=0)actions[k]()
+       return
+     }
+     sphere.radius=earth.scale.x
+     if(ray.ray.intersectsSphere(sphere)){
+       input.distance=ray.ray.origin.distanceTo(rig.position)
+       input.drag=ray.ray.at(input.distance,new T.Vector3())
+     }
+   })
+   pointer.addEventListener('selectend',()=>{input.drag=null})
  }
  xr.addEventListener('sessionstart',()=>{
- rig.visible=true;rig.position.set(0,-.04,-1.15);rig.add(earth);reset()
- scene.background=mode==='immersive-vr'?new T.Color(0x030916):null
+   rig.visible=true;rig.position.set(0,-.04,-1.15);rig.add(earth);reset()
+   scene.background=mode==='immersive-vr'?new T.Color(0x030916):null
  })
  xr.addEventListener('sessionend',()=>{
- rig.visible=false;scene.add(earth);scene.background=null;session=null
- controllers.forEach(h=>h.drag=null);requestAnimationFrame(()=>{reset();resize()})
+   panel.visible=false;rig.visible=false;scene.add(earth);scene.background=null;session=null
+   controllers.forEach(input=>{input.drag=null;input.update(null);input.line.visible=false})
+   requestAnimationFrame(()=>{reset();resize()})
  })
- return ()=>{
- draw()
- for(const hand of controllers){
- if(!hand.visible)continue
- ray.setFromXRController(hand)
- hand.children[0].scale.z=ray.intersectObject(panel)[0]?.distance??(ray.ray.intersectSphere(new T.Sphere(rig.position,earth.scale.x),new T.Vector3())?.distanceTo(ray.ray.origin)??1.15)
- if(hand.drag){
- const next=ray.ray.at(1.15,new T.Vector3())
- rotate((next.x-hand.drag.x)*3,(hand.drag.y-next.y)*3);hand.drag=next
- }
- }
+ return dt=>{
+   const head=xr.getCamera()
+   let anchor=null
+   for(const input of controllers){
+     const {hand,source,grip,pointer}=input
+     input.update(source?.hand?hand:null)
+     if(source?.handedness!=='left')continue
+     if(source.hand){
+       const wrist=hand.joints.wrist
+       if(hand.visible&&wrist?.visible)anchor=wrist.position
+     }else if(grip.visible)anchor=grip.position
+     else if(pointer.visible&&!source.gripSpace)anchor=pointer.position
+   }
+   positionMenu(panel,anchor,head,dt)
+   hover=-1
+   sphere.radius=earth.scale.x
+   for(const input of controllers){
+     const {pointer,line,source}=input
+     if(!source||!pointer.visible){input.drag=null;line.visible=false;continue}
+     pointer.updateMatrixWorld()
+     ray.setFromXRController(pointer)
+     const hit=menuHit(input)
+     if(hit&&!input.drag)hover=keyAt(hit)
+     line.visible=source.handedness!=='left'||!!input.drag
+     line.scale.z=hit?.distance??(ray.ray.intersectSphere(sphere,point)?.distanceTo(ray.ray.origin)??1.15)
+     if(input.drag){
+       ray.ray.at(input.distance,point)
+       movement.subVectors(point,input.drag).applyQuaternion(inverse.copy(head.quaternion).invert())
+       rotate(movement.x*3,-movement.y*3,head.quaternion)
+       input.drag.copy(point)
+     }
+   }
+   if(panel.visible)draw()
  }
 }
-

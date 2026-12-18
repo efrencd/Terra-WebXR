@@ -1,7 +1,11 @@
 import * as T from 'three'
-import {createElement,Globe,Layers,Mouse,Plus,Minus,Locate,Pause,Play,Info,X} from 'lucide'
+import {createElement,Globe,Layers,Mouse,Plus,Minus,Locate,Pause,Play,Info,X,Volume2,VolumeX} from 'lucide'
 import {createEarth,layers,depth} from './model'
 import {setupXR} from './xr'
+import {rotateView} from './motion'
+import {createAmbience} from './ambience'
+const audio=createAmbience()
+const reduced=matchMedia('(prefers-reduced-motion)')
 const $=s=>document.querySelector(s)
 const scene=new T.Scene(),camera=new T.PerspectiveCamera(36,1,.01,100)
 const renderer=new T.WebGLRenderer({canvas:$('#space'),alpha:true,antialias:true})
@@ -9,12 +13,12 @@ renderer.xr.enabled=true
 renderer.xr.setReferenceSpaceType('local')
 const earth=createEarth()
 scene.add(earth)
-let inside=false,opening=0,zoom=1,index=3,running=!matchMedia('(prefers-reduced-motion)').matches
+let inside=false,opening=0,zoom=1,index=3,running=!reduced.matches
 const clamp=T.MathUtils.clamp
 function orientation(){earth.rotation.set(.33,inside?-.41:.08,0,'YXZ')}
 function reset(){zoom=1;orientation();layout()}
 function scale(s){zoom=clamp(zoom*s,.58,renderer.xr.isPresenting?1.32:2.6);layout()}
-function rotate(x,y){earth.rotation.y+=x;earth.rotation.x=clamp(earth.rotation.x+y,-1.55,1.55)}
+function rotate(x,y,view){rotateView(earth,x,y,view)}
 function choose(i){
  index=(i+6)%6;earth.select(index)
  Array.from($('#layers').children).forEach((el,k)=>el.classList.toggle('on',k===index))
@@ -23,6 +27,8 @@ function choose(i){
 function mode(on){
  if(on!==inside){inside=on;reset()}
  $('aside').hidden=!on
+ $('#sound').hidden=!on
+ $('#spin').hidden=on
  $('#outside').setAttribute('aria-pressed',!on)
  $('#inside').setAttribute('aria-pressed',on)
 }
@@ -34,7 +40,15 @@ layers.forEach(([name,,color],i)=>{
  b.innerHTML='<i style="--color:'+color+'"></i>'+name
  b.onclick=()=>choose(i);$('#layers').append(b)
 })
-button('#outside',Globe,()=>mode(false));button('#inside',Layers,()=>mode(true))
+button('#outside',Globe,()=>mode(false));button('#inside',Layers,()=>{audio.unlock();mode(true)})
+function soundButton(){
+ const b=$('#sound')
+ b.replaceChildren(createElement(audio.muted?VolumeX:Volume2))
+ b.title=audio.muted?'Activar sonido':'Silenciar'
+ b.setAttribute('aria-label',b.title)
+ b.onclick=()=>{audio.toggle();soundButton()}
+}
+soundButton()
 button('#plus',Plus,()=>scale(1.16));button('#minus',Minus,()=>scale(1/1.16))
 button('#reset',Locate,reset);$('small').prepend(createElement(Mouse))
 function spin(){
@@ -48,7 +62,8 @@ function show(html){$('section').innerHTML=html;dialog.showModal()}
 button('#close',X,()=>dialog.close())
 button('#info',Info,()=>show(`<h2>Explora la Tierra</h2>
 <p>Arrastra para girar. Usa la rueda o dos dedos para cambiar el tamaño. En Interior, selecciona una capa para resaltarla. El giro automático se detiene al abrir el corte.</p>
-<p>En Meta Quest, entra en Realidad mixta. Apunta al planeta y mantén el gatillo para girarlo. Pulsa los controles flotantes para explorar el interior.</p>
+<p>En Meta Quest, levanta la mano izquierda o el mando izquierdo para ver el menú. Apunta con la derecha y junta el pulgar y el índice o pulsa el gatillo. Para girar el planeta, mantén el gesto y arrastra.</p>
+<p>En Interior, acércate al planeta para oír mejor el ambiente de la capa seleccionada. Puedes silenciarlo con el control de sonido. El movimiento de las capas y el audio son ilustrativos.</p>
 <p>Modelo esférico de 6371 km de radio. Las profundidades son aproximadas. El corte usa una corteza continental uniforme de 35 km. Los colores interiores son ilustrativos y la luz y las nubes son simuladas.</p>
 <p>Geología · <a href="https://pubs.usgs.gov/gip/dynamic/inside.html" target="_blank">USGS</a> y <a href="https://www.uh.edu/~geos2j/physical/C1pp.pdf#page=22" target="_blank">Universidad de Houston</a>.</p>
 <p>Mapas adaptados de <a href="https://www.solarsystemscope.com/textures/" target="_blank">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank">CC BY 4.0</a>.</p>`))
@@ -92,14 +107,17 @@ canvas.onpointermove=e=>{
  points.set(e.pointerId,e)
 }
 canvas.onwheel=e=>scale(Math.exp(-e.deltaY*.001))
-const xr=setupXR({renderer,scene,earth,rotate,scale,reset,resize,show,toggle:()=>mode(!inside),step:n=>choose(index+n),state:()=>({inside,index})})
-let previous=0
+const xr=setupXR({renderer,audio,soundButton,scene,earth,rotate,scale,reset,resize,show,toggle:()=>mode(!inside),step:n=>choose(index+n),state:()=>({inside,index})})
+let previous=0, elapsed=0
 renderer.setAnimationLoop(time=>{
  const dt=clamp((time-previous)/1000,0,.05);previous=time
  opening=clamp(opening+dt*(inside?1.7:-1.7),0,1)
+ if(!reduced.matches&&opening>0)elapsed+=dt
+ earth.animate(elapsed)
  earth.open(opening*opening*(3-2*opening))
- if(renderer.xr.isPresenting)xr()
- if(!inside&&running&&!points.size&&!renderer.xr.isPresenting&&!dialog.open)earth.rotation.y+=dt*.016
+ if(renderer.xr.isPresenting)xr(dt)
+ audio.update(earth,renderer.xr.isPresenting?renderer.xr.getCamera():camera,renderer.xr.isPresenting,inside,index)
+ if(!inside&&running&&!points.size&&!renderer.xr.isPresenting&&!dialog.open)rotate(dt*.016,0)
  renderer.render(scene,camera)
 })
 

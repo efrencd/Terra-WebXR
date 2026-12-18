@@ -25,10 +25,10 @@ export function createEarth(){
   const t=loader.load('/'+name+'.jpg')
   t.wrapS=T.RepeatWrapping;t.anisotropy=4;return {value:t}
  }
- const opening={value:0},selected={value:-1}
+ const opening={value:0},selected={value:-1},clock={value:0}
  const maps={day:texture('daymap'),night:texture('nightmap'),cloud:texture('clouds')}
  function mesh(geo,fragment,opts={}){
-  const m=new T.Mesh(geo,new T.ShaderMaterial({vertexShader,fragmentShader:head+fragment,uniforms:{...maps,opening,selected},...opts}))
+  const m=new T.Mesh(geo,new T.ShaderMaterial({vertexShader,fragmentShader:head+fragment,uniforms:{...maps,opening,selected,clock},...opts}))
   globe.add(m);return m
  }
  mesh(new T.SphereGeometry(1,256,160),`
@@ -59,7 +59,7 @@ export function createEarth(){
  }`,{side:T.BackSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending})
  const faces=[-1,1].map(side=>{
  const face=mesh(new T.CircleGeometry(1,256,side===1?-Math.PI/2:Math.PI/2,Math.PI),`
- uniform float selected;
+ uniform float selected,clock;
  float hash(vec2 x){return fract(sin(dot(mod(x,235.),vec2(12.9898,78.233)))*43758.54);}
  float noise(vec2 x){
  vec2 a=floor(x),b=fract(x); b=b*b*(3.-2.*b);
@@ -71,10 +71,17 @@ export function createEarth(){
  ${layers.map((l,i)=>`if(d>=${l[1]}.){
  id=${i}.; t=(d-${l[1]}.)/${(layers[i+1]?.[1]??6371)-l[1]}.;
  c=vec3(${new T.Color(l[2]).convertLinearToSRGB().toArray().join(',')});}`).join('\n')}
- vec2 q=p.xy*9.;q+=noise(q)*1.8;
+ // El flujo mueve solo la textura para conservar los límites sísmicos.
+ float speed=id==4.?0.42:(id==5.?0.055:0.09+id*.022);
+ float phase=clock*speed;
+ vec2 q=p.xy*9.;
+ vec2 flow=vec2(sin(q.y*1.6+phase),cos(q.x*1.3-phase));
+ q+=flow*(id==4.?.32:(id==0.||id==5.?.018:.105));
+ q+=noise(q)*1.8;
  float f=noise(q)*.36+noise(q*4.)*.29+noise(q*15.)*.2+noise(q*65.)*.15;
  c*=.64+.62*f+.22*t;
  c+=vec3(1.,.51,.1)*pow(t,4.)*.45;
+ c+=vec3(.085,.044,.014)*sin(phase*1.8+f*10.+r*19.);
  if(id==5.)c+=vec3(.19,.17,.08);
  c*=.89+.15*dot(normalize(n),vec3(-1.,0.,0.));
  if(id==selected)c+=vec3(.11,.1,.07)+.25*pow(abs(t*2.-1.),12.);
@@ -82,6 +89,7 @@ export function createEarth(){
  }`,{side:T.DoubleSide})
  return face
  })
+ globe.animate=seconds=>clock.value=seconds
  globe.open=x=>{
   opening.value=Math.tan(x*.69)
   faces.forEach((face,i)=>{face.visible=x>0;face.rotation.y=(i?-1:1)*(Math.PI/2-x*.69)})
