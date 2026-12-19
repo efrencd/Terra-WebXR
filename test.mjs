@@ -9,6 +9,12 @@ const errors=[]
 p.on('pageerror',e=>errors.push(String(e)))
 p.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
 await p.addInitScript(()=>{
+  window.spoken=[]
+  const start=AudioBufferSourceNode.prototype.start
+  AudioBufferSourceNode.prototype.start=function(...args){
+    if(!this.loop)window.spoken.push(this.buffer.duration)
+    return start.apply(this,args)
+  }
   const connect=AudioNode.prototype.connect
   AudioNode.prototype.connect=function(destination,...args){
     if(destination===this.context.destination && !window.meter){
@@ -36,17 +42,29 @@ const snap=async n=>{await p.waitForTimeout(1400);await p.screenshot({path:'qa'+
 await snap(1)
 await p.click('#spin');await p.click('#inside');await snap(2)
 const normal=await level()
-assert(normal>.0001,'Sin ambiente sonoro')
-await p.click('#plus',{clickCount:3})
+assert(normal<.0001,'Ambiente audible desde lejos')
+await p.click('#plus',{clickCount:6})
 const near=await level()
 await p.click('#sound')
 const silent=await level()
 console.log({normal,near,silent})
-assert(near>normal*1.1 && silent<normal*.06,'Fallo de volumen espacial o silencio')
+assert(near>.0001 && silent<.0001,'Fallo de volumen espacial o silencio')
 await p.click('#sound')
+for(let i=0;i<6;i++){
+  await p.locator('#layers button').nth(i).click()
+  await p.waitForFunction(count=>window.spoken.length===count,i+1,{timeout:5000})
+  await p.getByRole('button',{name:'Detener guía'}).waitFor({timeout:3000})
+  await p.click('#guide')
+  await p.getByRole('button',{name:'Escuchar guía'}).waitFor({timeout:3000})
+  if(i===0)assert((await level())<.0001,'La corteza debe ser silenciosa')
+}
+console.log('Pistas',await p.evaluate(()=>window.spoken))
 await p.click('#reset')
+await p.mouse.click(720,335)
+await p.waitForFunction(()=>window.spoken.length===7,null,{timeout:4000})
+await p.click('#guide')
 await p.getByText('Núcleo interno',{exact:true}).click()
-console.log(await p.locator('article').innerText())
+console.log(await p.locator('article').innerText());await p.click('#guide')
 await p.setViewportSize({width:390,height:844});await snap(3)
 for(const id of ['plus','minus','reset','outside','info','close','xr','close'])await p.click('#'+id,{timeout:4000})
 await p.mouse.move(180,400);await p.mouse.down();await p.mouse.move(255,420);await p.mouse.up()

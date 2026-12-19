@@ -1,10 +1,47 @@
 import {Vector3, Quaternion} from 'three'
 
+export function proximity(gap) {
+  const x = Math.max(0, Math.min(1, 1-gap/.25))
+  return x*x*(3-2*x)
+}
+
 // Paisaje sonoro sintetizado. La posición se expresa en metros respecto a la cabeza.
 export function createAmbience() {
   let context, output, source, filter, bass, shimmer
-  let muted = false, previous = -1, active = false
+  let muted = false, previous = -1, gain = 0
   const position = new Vector3(), inverse = new Quaternion()
+
+  const tracks = new Map()
+  let narration, current = -1, generation = 0
+  function stop(){
+    generation++
+    current = -1
+    if(narration){narration.onended=null; narration.stop(); narration=null}
+  }
+  async function guide(index){
+    const wasPlaying=current===index
+    stop()
+    if(wasPlaying)return
+    unlock()
+    if(!context)return
+    current=index
+    const id=generation
+    try {
+      if(!tracks.has(index)) tracks.set(index, fetch('/guia/'+index+'.mp3')
+        .then(r=>r.arrayBuffer()).then(b=>context.decodeAudioData(b)))
+      const buffer=await tracks.get(index)
+      if(id!==generation)return
+      narration=context.createBufferSource()
+      narration.buffer=buffer
+      narration.connect(context.destination)
+      narration.onended=()=>{if(id===generation){current=-1;narration=null}}
+      narration.start()
+    } catch(e) {
+      tracks.delete(index)
+      if(id===generation)stop()
+      console.error('Error de audioguía',e)
+    }
+  }
 
   function unlock() {
     if (!window.AudioContext) return
@@ -43,22 +80,26 @@ export function createAmbience() {
   function update(earth, camera, immersive, open, index) {
     if (!context) return
     const now = context.currentTime
-    const audible = open && !muted && (!document.hidden || immersive)
-    if (active !== audible) {
-      active = audible
-      output.gain.setTargetAtTime(active ? .75 : 0, now, .13)
-    }
-    if (!active) return
-    if (previous !== index) {
-      previous = index
-      const hz = [110,98,87.31,73.42,55,65.41][index]
-      bass.frequency.setTargetAtTime(hz, now, .45)
-      shimmer.frequency.setTargetAtTime(hz*1.505, now, .45)
-      filter.frequency.setTargetAtTime([610,450,360,240,330,170][index], now, .4)
-    }
     earth.getWorldPosition(position)
     position.sub(camera.position).applyQuaternion(inverse.copy(camera.quaternion).invert())
-    if (!immersive) position.multiplyScalar(.4 / earth.scale.x)
+    const radius=earth.scale.x
+    const gap=immersive ? position.length()-radius : (2.6-radius)*.28
+    const enabled=open && index>0 && !muted && current<0 && (!document.hidden || immersive)
+    const target=enabled ? .33*proximity(gap) : 0
+    if (Math.abs(target-gain)>.001 || (target===0 && gain!==0)) {
+      gain=target
+      output.gain.setTargetAtTime(gain, now, gain ? .065 : .025)
+    }
+    if (!gain) return
+    if (previous !== index) {
+      previous = index
+      const hz = [0,98,87.31,73.42,55,65.41][index]
+      bass.frequency.setTargetAtTime(hz, now, .45)
+      shimmer.frequency.setTargetAtTime(hz*1.505, now, .45)
+      filter.frequency.setTargetAtTime([0,450,360,240,330,170][index], now, .4)
+    }
+    // Aplicar la atenuación desde el borde incluso al ampliar el globo.
+    position.setLength(.36+Math.max(0,gap))
     source.positionX.value = position.x
     source.positionY.value = position.y
     source.positionZ.value = position.z
@@ -66,9 +107,9 @@ export function createAmbience() {
   document.addEventListener('visibilitychange',()=>{
     if (document.hidden && context) {
       output.gain.setTargetAtTime(0, context.currentTime, .08)
-      active = false
+      gain = 0
     }
   })
-  return {unlock, update, get muted(){return muted}, toggle(){muted = !muted; if (!muted) unlock()}}
+  return {unlock, update, guide, stop, get current(){return current}, get muted(){return muted}, toggle(){muted = !muted; if (!muted) unlock()}}
 }
 

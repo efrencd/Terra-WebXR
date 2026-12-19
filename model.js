@@ -89,6 +89,8 @@ export function createEarth(){
  }`,{side:T.DoubleSide})
  return face
  })
+ globe.faces=faces
+ globe.cut=()=>opening.value
  globe.animate=seconds=>clock.value=seconds
  globe.open=x=>{
   opening.value=Math.tan(x*.69)

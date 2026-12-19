@@ -44,14 +44,28 @@ export function makeHand(scene) {
 }
 
 const ndc = new T.Vector3(), local = new T.Vector3(), inverse = new T.Quaternion()
-export function positionMenu(panel,anchor,head,dt) {
+const sight=new T.Ray(), unit=new T.Sphere(new T.Vector3(),1)
+const target=new T.Vector3(), entry=new T.Vector3()
+function behindGlobe(eye,anchor,earth){
+  if(!earth)return false
+  earth.worldToLocal(target.copy(anchor))
+  earth.worldToLocal(sight.origin.copy(eye.position))
+  sight.direction.subVectors(target,sight.origin).normalize()
+  if(unit.containsPoint(sight.origin))entry.copy(sight.origin)
+  else if(!sight.intersectSphere(unit,entry)||entry.distanceToSquared(sight.origin)>=target.distanceToSquared(sight.origin))return false
+  const cut=earth.cut?.()||0
+  // El sector abierto es convexo. La línea de visión tiene que mantenerse dentro del hueco.
+  return Math.abs(entry.x)>=entry.z*cut || Math.abs(target.x)>=target.z*cut
+}
+
+export function positionMenu(panel,anchor,head,dt,earth) {
   if(!anchor) {panel.visible=false;return}
   inverse.copy(head.quaternion).invert()
   local.copy(anchor).sub(head.position).applyQuaternion(inverse)
   // Una mano puede seguir siendo rastreada fuera del campo de visión.
   const visible = local.z < -.08 && head.cameras.some(eye=>{
     ndc.copy(anchor).sub(eye.position).applyQuaternion(inverse.copy(eye.quaternion).invert()).applyMatrix4(eye.projectionMatrix)
-    return Math.abs(ndc.x)<=1 && Math.abs(ndc.y)<=1 && Math.abs(ndc.z)<=1
+    return Math.abs(ndc.x)<=1 && Math.abs(ndc.y)<=1 && Math.abs(ndc.z)<=1 && !behindGlobe(eye,anchor,earth)
   })
   if(!visible){panel.visible=false;return}
   const distance=Math.max(.31,-local.z)

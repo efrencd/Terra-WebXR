@@ -1,9 +1,10 @@
 import * as T from 'three'
-import {createElement,Globe,Layers,Mouse,Plus,Minus,Locate,Pause,Play,Info,X,Volume2,VolumeX} from 'lucide'
+import {createElement,Globe,Layers,Mouse,Plus,Minus,Locate,Pause,Play,Square,Info,X,Volume2,VolumeX} from 'lucide'
 import {createEarth,layers,depth} from './model'
 import {setupXR} from './xr'
 import {rotateView} from './motion'
 import {createAmbience} from './ambience'
+import {pointedLayer} from './interaction'
 const audio=createAmbience()
 const reduced=matchMedia('(prefers-reduced-motion)')
 const $=s=>document.querySelector(s)
@@ -17,15 +18,21 @@ let inside=false,opening=0,zoom=1,index=3,running=!reduced.matches
 const clamp=T.MathUtils.clamp
 function orientation(){earth.rotation.set(.33,inside?-.41:.08,0,'YXZ')}
 function reset(){zoom=1;orientation();layout()}
-function scale(s){zoom=clamp(zoom*s,.58,renderer.xr.isPresenting?1.32:2.6);layout()}
+function scale(s){zoom=clamp(zoom*s,renderer.xr.isPresenting ? .25 : .58,renderer.xr.isPresenting?4:2.6);layout()}
 function rotate(x,y,view){rotateView(earth,x,y,view)}
+function narrate(i){
+ if(!inside||i<0)return
+ choose(i)
+ audio.guide(index)
+}
 function choose(i){
+ if((i+6)%6!==index)audio.stop()
  index=(i+6)%6;earth.select(index)
  Array.from($('#layers').children).forEach((el,k)=>el.classList.toggle('on',k===index))
  $('article').innerHTML='<span>'+depth(index)+' de profundidad</span><p>'+layers[index][3]+'</p>'
 }
 function mode(on){
- if(on!==inside){inside=on;reset()}
+ if(on!==inside){inside=on;audio.stop();if(renderer.xr.isPresenting)orientation();else reset()}
  $('aside').hidden=!on
  $('#sound').hidden=!on
  $('#spin').hidden=on
@@ -38,13 +45,14 @@ function button(selector,icon,fn){
 layers.forEach(([name,,color],i)=>{
  const b=document.createElement('button')
  b.innerHTML='<i style="--color:'+color+'"></i>'+name
- b.onclick=()=>choose(i);$('#layers').append(b)
+ b.onclick=()=>narrate(i);$('#layers').append(b)
 })
+button('#guide',Volume2,()=>narrate(index))
 button('#outside',Globe,()=>mode(false));button('#inside',Layers,()=>{audio.unlock();mode(true)})
 function soundButton(){
  const b=$('#sound')
  b.replaceChildren(createElement(audio.muted?VolumeX:Volume2))
- b.title=audio.muted?'Activar sonido':'Silenciar'
+ b.title=audio.muted?'Activar ambiente':'Silenciar ambiente'
  b.setAttribute('aria-label',b.title)
  b.onclick=()=>{audio.toggle();soundButton()}
 }
@@ -61,9 +69,9 @@ const dialog=$('dialog')
 function show(html){$('section').innerHTML=html;dialog.showModal()}
 button('#close',X,()=>dialog.close())
 button('#info',Info,()=>show(`<h2>Explora la Tierra</h2>
-<p>Arrastra para girar. Usa la rueda o dos dedos para cambiar el tamaño. En Interior, selecciona una capa para resaltarla. El giro automático se detiene al abrir el corte.</p>
-<p>En Meta Quest, levanta la mano izquierda o el mando izquierdo para ver el menú. Apunta con la derecha y junta el pulgar y el índice o pulsa el gatillo. Para girar el planeta, mantén el gesto y arrastra.</p>
-<p>En Interior, acércate al planeta para oír mejor el ambiente de la capa seleccionada. Puedes silenciarlo con el control de sonido. El movimiento de las capas y el audio son ilustrativos.</p>
+<p>Arrastra para girar. Usa la rueda o dos dedos para cambiar el tamaño. En Interior, toca el corte o el nombre de una capa para escuchar la audioguía. Repite el toque para detenerla. El giro automático se detiene al abrir el corte.</p>
+<p>En Meta Quest, levanta la mano izquierda o el mando izquierdo para ver el menú. Apunta con la derecha y junta el pulgar y el índice o pulsa el gatillo. Desde lejos, arrastra para girar. Cerca del globo, haz pinza para moverlo. Mantén dos pinzas y separa o junta las manos para cambiar su tamaño. Con mandos, usa los botones laterales para agarrar.</p>
+<p>Toca una capa con el índice o selecciona Guía en el menú. El ambiente solo suena a menos de 25 cm del globo o al ampliar mucho la vista. La corteza es silenciosa. El movimiento de las capas y el audio son ilustrativos.</p>
 <p>Modelo esférico de 6371 km de radio. Las profundidades son aproximadas. El corte usa una corteza continental uniforme de 35 km. Los colores interiores son ilustrativos y la luz y las nubes son simuladas.</p>
 <p>Geología · <a href="https://pubs.usgs.gov/gip/dynamic/inside.html" target="_blank">USGS</a> y <a href="https://www.uh.edu/~geos2j/physical/C1pp.pdf#page=22" target="_blank">Universidad de Houston</a>.</p>
 <p>Mapas adaptados de <a href="https://www.solarsystemscope.com/textures/" target="_blank">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank">CC BY 4.0</a>.</p>`))
@@ -97,19 +105,34 @@ function layout(){
 function resize(){if(!renderer.xr.isPresenting){renderer.setPixelRatio(Math.min(2,devicePixelRatio));renderer.setSize(innerWidth,innerHeight,false);sky();layout()}}
 window.onresize=resize;choose(index);mode(false);orientation();resize()
 const canvas=$('#space'),points=new Map()
-canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,e)}
+const caster=new T.Raycaster()
+let tap=null
+canvas.onpointerdown=e=>{
+ tap=points.size?null:e
+ canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,e)}
+canvas.onpointerup=e=>{
+ if(!inside || tap?.pointerId!==e.pointerId)return
+ caster.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},camera)
+ narrate(pointedLayer(earth,caster))
+ tap=null
+}
 canvas.onlostpointercapture=e=>points.delete(e.pointerId)
 canvas.onpointermove=e=>{
  const old=points.get(e.pointerId);if(!old)return
+ if(tap&&Math.hypot(e.clientX-tap.clientX,e.clientY-tap.clientY)>6)tap=null
  const other=[...points.values()].find(p=>p!==old)
  if(other){const dist=p=>Math.max(1,Math.hypot(other.clientX-p.clientX,other.clientY-p.clientY));scale(dist(e)/dist(old))}
  else rotate((e.clientX-old.clientX)*.006,(e.clientY-old.clientY)*.006)
  points.set(e.pointerId,e)
 }
 canvas.onwheel=e=>scale(Math.exp(-e.deltaY*.001))
-const xr=setupXR({renderer,audio,soundButton,scene,earth,rotate,scale,reset,resize,show,toggle:()=>mode(!inside),step:n=>choose(index+n),state:()=>({inside,index})})
-let previous=0, elapsed=0
+const xr=setupXR({renderer,narrate,audio,soundButton,scene,earth,rotate,scale,reset,resize,show,toggle:()=>mode(!inside),step:n=>choose(index+n),state:()=>({inside,index})})
+let previous=0, elapsed=0, lastGuide=-2
 renderer.setAnimationLoop(time=>{
+ if(lastGuide!==audio.current){
+   lastGuide=audio.current
+   $('#guide').replaceChildren(createElement(lastGuide<0?Volume2:Square),lastGuide<0?'Escuchar guía':'Detener guía')
+ }
  const dt=clamp((time-previous)/1000,0,.05);previous=time
  opening=clamp(opening+dt*(inside?1.7:-1.7),0,1)
  if(!reduced.matches&&opening>0)elapsed+=dt

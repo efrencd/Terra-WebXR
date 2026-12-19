@@ -43,7 +43,7 @@ const {EventDispatcher}=await import('three')
 const xr=new EventDispatcher()
 const pointers=[new Group(),new Group()], hands=[new Group(),new Group()]
 const wrist={visible:true,position:new Vector3(-.2,-.18,-.55)}
-hands[1].joints={wrist}
+hands[1].joints={wrist,'middle-finger-phalanx-proximal':wrist}
 Object.assign(xr,{
  getHand:i=>hands[i],getController:i=>pointers[i],getControllerGrip:()=>new Group(),getCamera:()=>head
 })
@@ -51,7 +51,10 @@ const ctx=new Proxy({}, {get:()=>()=>{}})
 globalThis.document={querySelector:()=>({insertAdjacentHTML(){}}),createElement:()=>({getContext:()=>ctx})}
 const xrScene=new Scene()
 let inside=false,stepCount=0
-const frame=setupXR({renderer:{xr},scene:xrScene,earth:new Group(),audio:{muted:false},
+const spoken=[]
+const earth=new Group()
+earth.scale.setScalar(.32)
+const frame=setupXR({renderer:{xr},narrate:i=>spoken.push(i),scene:xrScene,earth,audio:{muted:false},scale:s=>earth.scale.multiplyScalar(s),
  state:()=>({inside,index:1}),toggle:()=>{inside=!inside},step:n=>{stepCount+=n},reset:()=>{}})
 for(const [i,handedness] of ['right','left'].entries()){
  pointers[i].dispatchEvent({type:'connected',data:{handedness,hand:!!i}})
@@ -79,3 +82,89 @@ assert(!menu.visible)
 select(-.375)
 assert(inside)
 console.log('Menú izquierdo y selección derecha correctos')
+
+const {proximity}=await import('./ambience.js')
+const {touchedLayer,pointedLayer}=await import('./interaction.js')
+const {CircleGeometry, Mesh, MeshBasicMaterial, DoubleSide, Raycaster}=await import('three')
+assert.equal(proximity(.25),0)
+assert.equal(proximity(1),0)
+assert(proximity(.04)>proximity(.15))
+wrist.visible=true
+wrist.position.set(0,0,-1.4)
+frame(.016)
+assert(!menu.visible,'La Tierra debe ocultar la mano')
+wrist.position.set(-.2,-.18,-.55)
+frame(.016)
+assert(menu.visible)
+hands[1].visible=false
+frame(.016)
+assert(!menu.visible)
+hands[1].visible=true
+const center=earth.parent.position
+function pinch(i,x,y,z,open=false){
+ const hand=hands[i]
+ hand.joints??={}
+ hand.joints.wrist??={visible:true,position:new Vector3(x,y,z)}
+ hand.joints['thumb-tip']={visible:true,position:new Vector3(x,y,z)}
+ hand.joints['index-finger-tip']={visible:true,position:new Vector3(x+(open ? .07 : 0),y,z)}
+}
+pointers[0].dispatchEvent({type:'connected',data:{handedness:'right',hand:true}})
+pinch(0,.15,0,-.6)
+frame(.016)
+assert(!menu.visible)
+const start=center.clone()
+pinch(0,.25,.1,-.5)
+frame(.016)
+assert(center.distanceTo(start.addScalar(.1))<1e-6)
+pinch(1,-.05,.1,-.5)
+frame(.016)
+pinch(0,.40,.1,-.5)
+pinch(1,-.20,.1,-.5)
+frame(.016)
+assert(Math.abs(earth.scale.x-.64)<1e-6)
+pinch(0,.175,.1,-.5)
+pinch(1,.025,.1,-.5)
+frame(.016)
+assert(Math.abs(earth.scale.x-.16)<1e-6)
+const before=center.clone()
+pinch(0,.175,.1,-.5,true)
+frame(.016)
+assert(center.distanceTo(before)<1e-6)
+pinch(1,.025,.1,-.5,true)
+frame(.016)
+assert(center.distanceTo(before)<1e-6)
+assert(menu.visible)
+console.log('Ocultación, agarre, escala y proximidad correctos')
+
+earth.cut=()=>Math.tan(.69)
+earth.faces=[-1,1].map(side=>{
+ const face=new Mesh(new CircleGeometry(1,256,side===1?-Math.PI/2:Math.PI/2,Math.PI),new MeshBasicMaterial({side:DoubleSide}))
+ face.rotation.y=-side*(Math.PI/2-.69)
+ earth.add(face)
+ return face
+})
+earth.rotation.set(.33,-.41,0,'YXZ')
+for(const [i,r] of [.998,.97,.92,.72,.35,.1].entries()){
+ for(const [j,face] of earth.faces.entries()){
+  const p=face.localToWorld(new Vector3((j?1:-1)*r,0,0))
+  assert.equal(touchedLayer(earth,p),i)
+  const direction=new Vector3(0,0,-1).applyQuaternion(earth.quaternion)
+  const caster=new Raycaster(p.clone().addScaledVector(direction,-2),direction)
+  assert.equal(pointedLayer(earth,caster),i)
+  const hidden=new Raycaster(p.clone().addScaledVector(direction,2),direction.clone().negate())
+  assert.equal(pointedLayer(earth,hidden),-1)
+ }
+}
+console.log('Seis capas identificadas en ambas caras del corte')
+const tip=hands[0].joints['index-finger-tip'].position
+tip.set(0,0,-.05)
+frame(.016)
+for(const [i,r] of [.998,.97,.92,.72,.35,.1].entries()){
+ tip.copy(earth.faces[1].localToWorld(new Vector3(r,0,0)))
+ for(let n=0;n<12;n++)frame(.016)
+ assert.equal(spoken.length,i+1)
+ assert.equal(spoken[i],i)
+ tip.set(0,0,-.05)
+ frame(.016)
+}
+console.log('Un toque sostenido solo reproduce una explicación')
