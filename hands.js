@@ -1,52 +1,49 @@
 import * as T from 'three'
 
-const digits = ['thumb','index-finger','middle-finger','ring-finger','pinky-finger']
-const chains = digits.map(name=>['wrist', ...['metacarpal','phalanx-proximal',
-  ...(name==='thumb'?[]:['phalanx-intermediate']),'phalanx-distal','tip'].map(part=>name+'-'+part)])
-const geometry = new T.SphereGeometry(1,12,8)
-const material = new T.MeshMatcapMaterial({color:0x91f7ef})
-const z = new T.Vector3(0,0,1)
-const shape = new T.Object3D(), direction = new T.Vector3()
-
-// Una sola llamada de dibujo por mano. Las posiciones de WebXR ya están en el espacio local de la sesión.
-export function makeHand(scene) {
-  const mesh = new T.InstancedMesh(geometry,material,52)
-  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
-  mesh.frustumCulled = false
-  mesh.visible = false
-  scene.add(mesh)
-  function part(a,b,radius,palm=false){
-    direction.subVectors(b,a)
-    const length = direction.length()
-    shape.position.lerpVectors(a,b,.5)
-    shape.scale.set(radius,radius,length*.5+(palm?.012:radius*.68))
-    if(length>.0001) shape.quaternion.setFromUnitVectors(z,direction.normalize())
-    shape.updateMatrix()
-    mesh.setMatrixAt(mesh.count++,shape.matrix)
-  }
-  function update(hand) {
-    mesh.visible = !!hand?.visible && !!hand.joints.wrist?.visible
-    if(!mesh.visible)return
-    mesh.count=0
-    const joints=hand.joints
-    for(const chain of chains){
-      for(let i=1;i<chain.length;i++){
-        const a=joints[chain[i-1]], b=joints[chain[i]]
-        if(!a?.visible||!b?.visible)continue
-        const radius=T.MathUtils.clamp(b.jointRadius||.009,.006,.012)
-        part(a.position,b.position,i<=2?.014:radius,i<=2)
-        part(b.position,b.position,radius*1.08)
-      }
+// Las mallas usan los 25 huesos del perfil genérico de WebXR. La corrección
+// visual de contacto nunca modifica las posiciones reales del seguimiento.
+export async function loadHand(side,bytes){
+  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js')
+  const loader=new GLTFLoader()
+  const asset=bytes ? await loader.parseAsync(bytes,'') : await loader.loadAsync('/hands/'+side+'.glb')
+  const mesh=asset.scene.getObjectByProperty('type','SkinnedMesh')
+  mesh.frustumCulled=false
+  mesh.material=new T.MeshStandardMaterial({color:0xe9aa88,roughness:.72})
+  return {group:asset.scene,bones:mesh.skeleton.bones}
+}
+export function makeHand(scene,load=loadHand) {
+  const root=new T.Group()
+  scene.add(root)
+  root.visible=false
+  const models={}
+  return function update(hand,side,offset){
+    root.visible=false
+    if(!hand || !side)return
+    if(!models[side]){
+      const current=models[side]={}
+      load(side).then(asset=>{
+        Object.assign(current,asset)
+        asset.group.visible=false
+        root.add(asset.group)
+      }).catch(error=>console.error('No se pudo cargar la mano',error))
     }
-    mesh.instanceMatrix.needsUpdate=true
+    const current=models[side]
+    if(!current.bones?.every(b=>hand.joints[b.name]?.visible))return
+    for(const entry of Object.values(models))if(entry.group)entry.group.visible=entry===current
+    for(const bone of current.bones){
+      const joint=hand.joints[bone.name]
+      bone.position.copy(joint.position)
+      bone.quaternion.copy(joint.quaternion)
+    }
+    root.position.copy(offset)
+    root.visible=true
   }
-  return update
 }
 
 const ndc = new T.Vector3(), local = new T.Vector3(), inverse = new T.Quaternion()
 const sight=new T.Ray(), unit=new T.Sphere(new T.Vector3(),1)
 const target=new T.Vector3(), entry=new T.Vector3()
-function behindGlobe(eye,anchor,earth){
+export function behindGlobe(eye,anchor,earth){
   if(!earth)return false
   earth.worldToLocal(target.copy(anchor))
   earth.worldToLocal(sight.origin.copy(eye.position))
@@ -58,33 +55,37 @@ function behindGlobe(eye,anchor,earth){
   return Math.abs(entry.x)>=entry.z*cut || Math.abs(target.x)>=target.z*cut
 }
 
-export function positionMenu(panel,anchor,head,dt,earth) {
-  if(!anchor) {panel.visible=false;return}
-  inverse.copy(head.quaternion).invert()
-  local.copy(anchor).sub(head.position).applyQuaternion(inverse)
-  // Una mano puede seguir siendo rastreada fuera del campo de visión.
-  const visible = local.z < -.08 && head.cameras.some(eye=>{
+
+export function inView(anchor,head,earth) {
+  if(!anchor || !head.cameras.length)return false
+  local.copy(anchor).sub(head.position).applyQuaternion(inverse.copy(head.quaternion).invert())
+  return local.z<-.075 && head.cameras.some(eye=>{
     ndc.copy(anchor).sub(eye.position).applyQuaternion(inverse.copy(eye.quaternion).invert()).applyMatrix4(eye.projectionMatrix)
-    return Math.abs(ndc.x)<=1 && Math.abs(ndc.y)<=1 && Math.abs(ndc.z)<=1 && !behindGlobe(eye,anchor,earth)
+    return Math.abs(ndc.x)<.98 && Math.abs(ndc.y)<.98 && Math.abs(ndc.z)<=1 && !behindGlobe(eye,anchor,earth)
   })
-  if(!visible){panel.visible=false;return}
-  const distance=Math.max(.31,-local.z)
-  const width=T.MathUtils.clamp(distance*.62,.205,.36)
-  const eye=head.cameras[0].projectionMatrix.elements
-  const xLimit=Math.max(0,distance*.85/eye[0]-width*.5)
-  const yLimit=Math.max(0,distance*.85/eye[5]-width*.21)
-  local.x=T.MathUtils.clamp(local.x+width*.28,-xLimit,xLimit)
-  const offset=width*.21+.095
-  // Histéresis para evitar saltos al mantener la mano cerca del borde superior.
-  if(!panel.visible || local.y < yLimit-.105) panel.userData.below=false
-  if(local.y > yLimit-.045) panel.userData.below=true
-  local.y=T.MathUtils.clamp(local.y+(panel.userData.below?-offset:offset),-yLimit,yLimit)
-  local.z=-distance
-  local.applyQuaternion(head.quaternion).add(head.position)
-  panel.position.lerp(local,panel.visible?1-Math.exp(-dt*28):1)
-  panel.quaternion.copy(head.quaternion)
-  panel.scale.setScalar(width)
+}
+
+const up=new T.Vector3(), right=new T.Vector3(), normal=new T.Vector3(), basis=new T.Matrix4()
+const targetRotation=new T.Quaternion(), origin=new T.Vector3()
+export function positionMenu(panel,anchor,head,dt,earth,joints){
+  if(!inView(anchor,head,earth)){panel.visible=false;return}
+  const index=joints?.['index-finger-phalanx-proximal']
+  const pinky=joints?.['pinky-finger-phalanx-proximal']
+  targetRotation.copy(head.quaternion)
+  if(index?.visible&&pinky?.visible){
+    up.lerpVectors(index.position,pinky.position,.5).sub(joints.wrist.position).normalize()
+    right.subVectors(index.position,pinky.position).normalize()
+    normal.crossVectors(right,up).normalize()
+    if(normal.dot(local.subVectors(head.position,anchor))<0)normal.negate()
+    right.crossVectors(up,normal).normalize()
+    if(right.lengthSq()>.9)targetRotation.setFromRotationMatrix(basis.makeBasis(right,up,normal))
+  }
+  // Ancho físico constante de 24 cm. La perspectiva determina el tamaño aparente.
+  origin.set(.055,.108,.023).applyQuaternion(targetRotation).add(anchor)
+  const amount=panel.visible?1-Math.exp(-dt*48):1
+  panel.position.lerp(origin,amount)
+  panel.quaternion.slerp(targetRotation,amount)
+  panel.scale.setScalar(.24)
   panel.visible=true
   panel.updateMatrixWorld()
 }
-

@@ -2,7 +2,7 @@ import * as T from 'three'
 import {createElement,Globe,Layers,Mouse,Plus,Minus,Locate,Pause,Play,Square,Info,X,Volume2,VolumeX} from 'lucide'
 import {createEarth,layers,depth} from './model'
 import {setupXR} from './xr'
-import {rotateView} from './motion'
+import {rotateView,createInertia} from './motion'
 import {createAmbience} from './ambience'
 import {pointedLayer} from './interaction'
 const audio=createAmbience()
@@ -14,9 +14,10 @@ renderer.xr.enabled=true
 renderer.xr.setReferenceSpaceType('local')
 const earth=createEarth()
 scene.add(earth)
+const inertia=createInertia(earth),before=new T.Quaternion()
 let inside=false,opening=0,zoom=1,index=3,running=!reduced.matches
 const clamp=T.MathUtils.clamp
-function orientation(){earth.rotation.set(.33,inside?-.41:.08,0,'YXZ')}
+function orientation(){inertia.stop();earth.rotation.set(.33,inside?-.41:.08,0,'YXZ')}
 function reset(){zoom=1;orientation();layout()}
 function scale(s){zoom=clamp(zoom*s,renderer.xr.isPresenting ? .25 : .58,renderer.xr.isPresenting?4:2.6);layout()}
 function rotate(x,y,view){rotateView(earth,x,y,view)}
@@ -32,7 +33,7 @@ function choose(i){
  $('article').innerHTML='<span>'+depth(index)+' de profundidad</span><p>'+layers[index][3]+'</p>'
 }
 function mode(on){
- if(on!==inside){inside=on;audio.stop();if(renderer.xr.isPresenting)orientation();else reset()}
+ if(on!==inside){earth.preview(-1);inside=on;audio.stop();if(renderer.xr.isPresenting)orientation();else reset()}
  $('aside').hidden=!on
  $('#sound').hidden=!on
  $('#spin').hidden=on
@@ -70,9 +71,10 @@ function show(html){$('section').innerHTML=html;dialog.showModal()}
 button('#close',X,()=>dialog.close())
 button('#info',Info,()=>show(`<h2>Explora la Tierra</h2>
 <p>Arrastra para girar. Usa la rueda o dos dedos para cambiar el tamaño. En Interior, toca el corte o el nombre de una capa para escuchar la audioguía. Repite el toque para detenerla. El giro automático se detiene al abrir el corte.</p>
-<p>En Meta Quest, levanta la mano izquierda o el mando izquierdo para ver el menú. Apunta con la derecha y junta el pulgar y el índice o pulsa el gatillo. Desde lejos, arrastra para girar. Cerca del globo, haz pinza para moverlo. Mantén dos pinzas y separa o junta las manos para cambiar su tamaño. Con mandos, usa los botones laterales para agarrar.</p>
-<p>Toca una capa con el índice o selecciona Guía en el menú. El ambiente solo suena a menos de 25 cm del globo o al ampliar mucho la vista. La corteza es silenciosa. El movimiento de las capas y el audio son ilustrativos.</p>
+<p>En Meta Quest, levanta la mano izquierda y pulsa el menú con el índice derecho. Desliza un índice sobre el globo para girarlo. Haz pinza para moverlo. Con dos pinzas, separa o junta las manos para cambiar el tamaño. Inclina las manos o gira las muñecas para orientar el planeta. Con mandos, usa los botones laterales para agarrar.</p>
+<p>Acerca el índice al corte para ver el nombre. Toca una capa o selecciona Guía en el menú. El ambiente solo suena a menos de 25 cm del globo o al ampliar mucho la vista. La corteza es silenciosa. El movimiento de las capas y el audio son ilustrativos.</p>
 <p>Modelo esférico de 6371 km de radio. Las profundidades son aproximadas. El corte usa una corteza continental uniforme de 35 km. Los colores interiores son ilustrativos y la luz y las nubes son simuladas.</p>
+<p>Manos articuladas · <a href="https://github.com/immersive-web/webxr-input-profiles/tree/main/packages/assets" target="_blank">WebXR Input Profiles</a> · <a href="/hands/LICENSE.md" target="_blank">MIT</a>.</p>
 <p>Geología · <a href="https://pubs.usgs.gov/gip/dynamic/inside.html" target="_blank">USGS</a> y <a href="https://www.uh.edu/~geos2j/physical/C1pp.pdf#page=22" target="_blank">Universidad de Houston</a>.</p>
 <p>Mapas adaptados de <a href="https://www.solarsystemscope.com/textures/" target="_blank">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank">CC BY 4.0</a>.</p>`))
 function sky(){
@@ -106,11 +108,17 @@ function resize(){if(!renderer.xr.isPresenting){renderer.setPixelRatio(Math.min(
 window.onresize=resize;choose(index);mode(false);orientation();resize()
 const canvas=$('#space'),points=new Map()
 const caster=new T.Raycaster()
-let tap=null
+let tap=null, lastDrag=0
+const hint=document.createElement('span')
+hint.id='layer-hint';hint.hidden=true;document.body.append(hint)
+function clearHint(){hint.hidden=true;hint.textContent='';earth.preview(-1)}
+canvas.onpointerleave=clearHint
 canvas.onpointerdown=e=>{
+ clearHint();inertia.stop();lastDrag=e.timeStamp
  tap=points.size?null:e
  canvas.setPointerCapture(e.pointerId);points.set(e.pointerId,e)}
 canvas.onpointerup=e=>{
+ if(e.timeStamp-lastDrag>100)inertia.stop()
  if(!inside || tap?.pointerId!==e.pointerId)return
  caster.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},camera)
  narrate(pointedLayer(earth,caster))
@@ -118,11 +126,27 @@ canvas.onpointerup=e=>{
 }
 canvas.onlostpointercapture=e=>points.delete(e.pointerId)
 canvas.onpointermove=e=>{
- const old=points.get(e.pointerId);if(!old)return
+ const old=points.get(e.pointerId)
+ if(!old){
+   if(!inside||e.pointerType!=='mouse')return
+   caster.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},camera)
+   const i=pointedLayer(earth,caster)
+   if(i<0)return clearHint()
+   inertia.stop()
+   hint.textContent=layers[i][0];hint.hidden=false;earth.preview(i)
+   hint.style.left=Math.min(e.clientX+18,innerWidth-hint.offsetWidth-8)+'px'
+   hint.style.top=Math.max(8,e.clientY-45)+'px'
+   return
+ }
  if(tap&&Math.hypot(e.clientX-tap.clientX,e.clientY-tap.clientY)>6)tap=null
  const other=[...points.values()].find(p=>p!==old)
  if(other){const dist=p=>Math.max(1,Math.hypot(other.clientX-p.clientX,other.clientY-p.clientY));scale(dist(e)/dist(old))}
- else rotate((e.clientX-old.clientX)*.006,(e.clientY-old.clientY)*.006)
+ else {
+   before.copy(earth.quaternion)
+   rotate((e.clientX-old.clientX)*.006,(e.clientY-old.clientY)*.006)
+   inertia.track(before,Math.max(.008,(e.timeStamp-lastDrag)/1000))
+   lastDrag=e.timeStamp
+ }
  points.set(e.pointerId,e)
 }
 canvas.onwheel=e=>scale(Math.exp(-e.deltaY*.001))
@@ -139,9 +163,8 @@ renderer.setAnimationLoop(time=>{
  earth.animate(elapsed)
  earth.open(opening*opening*(3-2*opening))
  if(renderer.xr.isPresenting)xr(dt)
+ else if(!reduced.matches&&!points.size&&!dialog.open)inertia.coast(dt)
  audio.update(earth,renderer.xr.isPresenting?renderer.xr.getCamera():camera,renderer.xr.isPresenting,inside,index)
  if(!inside&&running&&!points.size&&!renderer.xr.isPresenting&&!dialog.open)rotate(dt*.016,0)
  renderer.render(scene,camera)
 })
-
-

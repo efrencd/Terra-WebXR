@@ -25,10 +25,10 @@ export function createEarth(){
   const t=loader.load('/'+name+'.jpg')
   t.wrapS=T.RepeatWrapping;t.anisotropy=4;return {value:t}
  }
- const opening={value:0},selected={value:-1},clock={value:0}
+ const opening={value:0},selected={value:-1},clock={value:0},hovered={value:-1}
  const maps={day:texture('daymap'),night:texture('nightmap'),cloud:texture('clouds')}
  function mesh(geo,fragment,opts={}){
-  const m=new T.Mesh(geo,new T.ShaderMaterial({vertexShader,fragmentShader:head+fragment,uniforms:{...maps,opening,selected,clock},...opts}))
+  const m=new T.Mesh(geo,new T.ShaderMaterial({vertexShader,fragmentShader:head+fragment,uniforms:{...maps,opening,selected,clock,hovered},...opts}))
   globe.add(m);return m
  }
  mesh(new T.SphereGeometry(1,256,160),`
@@ -59,7 +59,7 @@ export function createEarth(){
  }`,{side:T.BackSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending})
  const faces=[-1,1].map(side=>{
  const face=mesh(new T.CircleGeometry(1,256,side===1?-Math.PI/2:Math.PI/2,Math.PI),`
- uniform float selected,clock;
+ uniform float selected,clock,hovered;
  float hash(vec2 x){return fract(sin(dot(mod(x,235.),vec2(12.9898,78.233)))*43758.54);}
  float noise(vec2 x){
  vec2 a=floor(x),b=fract(x); b=b*b*(3.-2.*b);
@@ -84,11 +84,13 @@ export function createEarth(){
  c+=vec3(.085,.044,.014)*sin(phase*1.8+f*10.+r*19.);
  if(id==5.)c+=vec3(.19,.17,.08);
  c*=.89+.15*dot(normalize(n),vec3(-1.,0.,0.));
- if(id==selected)c+=vec3(.11,.1,.07)+.25*pow(abs(t*2.-1.),12.);
+ if(hovered>=0.){if(id==hovered)c=mix(c,vec3(1.,.98,.68),.47)+vec3(.11,.13,.09);else c*=.69;}
+ else if(id==selected)c+=vec3(.11,.1,.07)+.25*pow(abs(t*2.-1.),12.);
  gl_FragColor=vec4(c,1.);
  }`,{side:T.DoubleSide})
  return face
  })
+ globe.preview=i=>hovered.value=i
  globe.faces=faces
  globe.cut=()=>opening.value
  globe.animate=seconds=>clock.value=seconds
@@ -99,5 +101,3 @@ export function createEarth(){
  globe.select=i=>selected.value=i
  return globe
 }
-
-

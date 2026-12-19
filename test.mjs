@@ -39,6 +39,10 @@ async function level(){
 }
 await p.goto(process.argv[2]||server.resolvedUrls.local[0])
 const snap=async n=>{await p.waitForTimeout(1400);await p.screenshot({path:'qa'+n+'.png'})}
+for(const side of ['left','right']){
+ const model=await p.request.get(new URL('/hands/'+side+'.glb',p.url()).href)
+ assert(model.ok() && (await model.body()).subarray(0,4).toString()==='glTF')
+}
 await snap(1)
 await p.click('#spin');await p.click('#inside');await snap(2)
 const normal=await level()
@@ -60,10 +64,13 @@ for(let i=0;i<6;i++){
 }
 console.log('Pistas',await p.evaluate(()=>window.spoken))
 await p.click('#reset')
+await p.mouse.move(720,335)
+await p.waitForSelector('#layer-hint:visible',{timeout:3000})
+assert.equal(await p.locator('#layer-hint').textContent(),'Núcleo interno')
 await p.mouse.click(720,335)
 await p.waitForFunction(()=>window.spoken.length===7,null,{timeout:4000})
 await p.click('#guide')
-await p.getByText('Núcleo interno',{exact:true}).click()
+await p.getByRole('button',{name:'Núcleo interno',exact:true}).click()
 console.log(await p.locator('article').innerText());await p.click('#guide')
 await p.setViewportSize({width:390,height:844});await snap(3)
 for(const id of ['plus','minus','reset','outside','info','close','xr','close'])await p.click('#'+id,{timeout:4000})
